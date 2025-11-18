@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-cn">
+<head>
+  <meta charset="UTF-8" />
+  <title>白底图标注 + 生成图框预测 Demo</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      margin: 20px;
+    }
+    .row {
+      display: flex;
+      gap: 20px;
+      margin-top: 20px;
+    }
+    .panel {
+      border: 1px solid #ccc;
+      padding: 10px;
+    }
+    canvas {
+      border: 1px solid #333;
+      cursor: crosshair;
+    }
+    #boxList {
+      font-size: 12px;
+      max-height: 200px;
+      overflow-y: auto;
+      border: 1px solid #ddd;
+      padding: 6px;
+    }
+    button {
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+  <h2>白底图标注 & 自动匹配生成图框</h2>
+
+  <div>
+    <label>白底图:
+      <input type="file" id="whiteInput" accept="image/*">
+    </label>
+    &nbsp;&nbsp;
+    <label>生成图:
+      <input type="file" id="genInput" accept="image/*">
+    </label>
+    <button id="btnPredict">调用模型预测</button>
+  </div>
+
+  <div class="row">
+    <div class="panel">
+      <h3>白底图（手动画框）</h3>
+      <canvas id="whiteCanvas" width="512" height="512"></canvas>
+      <div>
+        <button id="btnClearBoxes">清除所有框</button>
+      </div>
+      <div>
+        <strong>标注框列表：</strong>
+        <pre id="boxList"></pre>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3>生成图（模型预测框）</h3>
+      <canvas id="genCanvas" width="512" height="512"></canvas>
+    </div>
+  </div>
+
+  <script>
+    // 如果你浏览器访问的是 http://服务器ip:8000/static/index.html
+    // 那就把 API_URL 改成 "http://服务器ip:8000/api/predict"
+    const API_URL = "http://157.66.255.15:8080/api/predict";
+
+    const whiteInput = document.getElementById("whiteInput");
+    const genInput = document.getElementById("genInput");
+    const whiteCanvas = document.getElementById("whiteCanvas");
+    const genCanvas = document.getElementById("genCanvas");
+    const btnPredict = document.getElementById("btnPredict");
+    const btnClearBoxes = document.getElementById("btnClearBoxes");
+    const boxList = document.getElementById("boxList");
+
+    const wctx = whiteCanvas.getContext("2d");
+    const gctx = genCanvas.getContext("2d");
+
+    let whiteImg = null;
+    let genImg = null;
+
+    let whiteDrawInfo = {
+      offsetX: 0,
+      offsetY: 0,
+      scale: 1,
+      imgWidth: 0,
+      imgHeight: 0,
+    };
+    let genDrawInfo = {
+      offsetX: 0,
+      offsetY: 0,
+      scale: 1,
+      imgWidth: 0,
+      imgHeight: 0,
+    };
+
+    let whiteBoxes = [];
+
+    function drawImageFitCanvas(img, canvas, drawInfo) {
+      const ctx = canvas.getContext("2d");
+      const cw = canvas.width;
+      const ch = canvas.height;
+      ctx.clearRect(0, 0, cw, ch);
+
+      const iw = img.naturalWidth;
+      const ih = img.naturalHeight;
+      const scale = Math.min(cw / iw, ch / ih);
+      const dw = iw * scale;
+      const dh = ih * scale;
+      const offsetX = (cw - dw) / 2;
+      const offsetY = (ch - dh) / 2;
+
+      ctx.drawImage(img, offsetX, offsetY, dw, dh);
+
+      drawInfo.offsetX = offsetX;
+      drawInfo.offsetY = offsetY;
+      drawInfo.scale = scale;
+      drawInfo.imgWidth = iw;
+      drawInfo.imgHeight = ih;
+    }
+
+    whiteInput.addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      whiteImg = new Image();
+      whiteImg.onload = () => {
+        drawImageFitCanvas(whiteImg, whiteCanvas, whiteDrawInfo);
+        whiteBoxes = [];
+        renderBoxList();
+        drawWhiteCanvas();
+      };
+      whiteImg.src = url;
+    });
+
+    genInput.addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      genImg = new Image();
+      genImg.onload = () => {
+        drawImageFitCanvas(genImg, genCanvas, genDrawInfo);
+      };
+      genImg.src = url;
+    });
+
+    let isDrawing = false;
+    let startX = 0;
+    let startY = 0;
+
+    function canvasToImageCoords(canvasX, canvasY, drawInfo) {
+      const { offsetX, offsetY, scale, imgWidth, imgHeight } = drawInfo;
+      const ix = (canvasX - offsetX) / scale;
+      const iy = (canvasY - offsetY) / scale;
+      const x = Math.min(Math.max(ix, 0), imgWidth);
+      const y = Math.min(Math.max(iy, 0), imgHeight);
+      return { x, y };
+    }
+
+    whiteCanvas.addEventListener("mousedown", (e) => {
+      if (!whiteImg) return;
+      const rect = whiteCanvas.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+      const { x, y } = canvasToImageCoords(cx, cy, whiteDrawInfo);
+      isDrawing = true;
+      startX = x;
+      startY = y;
+    });
+
+    whiteCanvas.addEventListener("mousemove", (e) => {
+      if (!isDrawing || !whiteImg) return;
+      const rect = whiteCanvas.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+      const { x, y } = canvasToImageCoords(cx, cy, whiteDrawInfo);
+
+      drawWhiteCanvas();
+      drawBoxOnWhite(startX, startY, x, y, "red");
+    });
+
+    whiteCanvas.addEventListener("mouseup", (e) => {
+      if (!isDrawing || !whiteImg) return;
+      isDrawing = false;
+
+      const rect = whiteCanvas.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+      const { x, y } = canvasToImageCoords(cx, cy, whiteDrawInfo);
+
+      const x1 = Math.min(startX, x);
+      const y1 = Math.min(startY, y);
+      const x2 = Math.max(startX, x);
+      const y2 = Math.max(startY, y);
+
+      if (x2 - x1 > 3 && y2 - y1 > 3) {
+        whiteBoxes.push({ x1, y1, x2, y2 });
+        renderBoxList();
+      }
+      drawWhiteCanvas();
+    });
+
+    whiteCanvas.addEventListener("mouseleave", () => {
+      if (isDrawing) {
+        isDrawing = false;
+        drawWhiteCanvas();
+      }
+    });
+
+    function drawWhiteCanvas() {
+      if (!whiteImg) {
+        wctx.clearRect(0, 0, whiteCanvas.width, whiteCanvas.height);
+        return;
+      }
+      drawImageFitCanvas(whiteImg, whiteCanvas, whiteDrawInfo);
+      whiteBoxes.forEach((b) => {
+        drawBoxOnWhite(b.x1, b.y1, b.x2, b.y2, "lime");
+      });
+    }
+
+    function drawBoxOnWhite(x1, y1, x2, y2, color) {
+      const { offsetX, offsetY, scale } = whiteDrawInfo;
+      const cx1 = offsetX + x1 * scale;
+      const cy1 = offsetY + y1 * scale;
+      const cw = (x2 - x1) * scale;
+      const ch = (y2 - y1) * scale;
+
+      wctx.save();
+      wctx.strokeStyle = color;
+      wctx.lineWidth = 2;
+      wctx.strokeRect(cx1, cy1, cw, ch);
+      wctx.restore();
+    }
+
+    function renderBoxList() {
+      boxList.textContent = JSON.stringify(whiteBoxes, null, 2);
+    }
+
+    btnClearBoxes.addEventListener("click", () => {
+      whiteBoxes = [];
+      renderBoxList();
+      drawWhiteCanvas();
+    });
+
+    btnPredict.addEventListener("click", async () => {
+      if (!whiteInput.files[0] || !genInput.files[0]) {
+        alert("请先选择白底图和生成图");
+        return;
+      }
+      if (whiteBoxes.length === 0) {
+        alert("请先在白底图上画至少一个框");
+        return;
+      }
+
+      const formData = new FormData();
+      formData.append("white_image", whiteInput.files[0]);
+      formData.append("gen_image", genInput.files[0]);
+      formData.append("boxes", JSON.stringify(whiteBoxes));
+
+      try {
+        const resp = await fetch(API_URL, {
+          method: "POST",
+          body: formData,
+        });
+        if (!resp.ok) {
+          const txt = await resp.text();
+          throw new Error(`HTTP ${resp.status}: ${txt}`);
+        }
+        const data = await resp.json();
+        console.log("Server response:", data);
+
+        drawGenCanvasWithBoxes(data.pred_boxes || []);
+      } catch (err) {
+        console.error(err);
+        alert("请求失败: " + err);
+      }
+    });
+
+    function drawGenCanvasWithBoxes(predBoxes) {
+      if (!genImg) {
+        alert("还没有载入生成图");
+        return;
+      }
+      drawImageFitCanvas(genImg, genCanvas, genDrawInfo);
+
+      const { offsetX, offsetY, scale } = genDrawInfo;
+      const ctx = genCanvas.getContext("2d");
+
+      ctx.save();
+      ctx.strokeStyle = "red";
+      ctx.lineWidth = 2;
+
+      for (const b of predBoxes) {
+        const x1 = b.x1 * scale + offsetX;
+        const y1 = b.y1 * scale + offsetY;
+        const x2 = b.x2 * scale + offsetX;
+        const y2 = b.y2 * scale + offsetY;
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+      }
+      ctx.restore();
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>图像匹配工具</title>
+    <style>
+        canvas { border: 2px solid #ccc; margin: 10px; }
+        #container { display: flex; flex-direction: row; }
+    </style>
+</head>
+<body>
+    <h2>上传原图和生成图，在左图上画框进行匹配</h2>
+    <input type="file" id="sourceUploader">
+    <input type="file" id="targetUploader">
+    <button id="matchBtn">✅ 匹配</button>
+    <p id="info"></p>
+
+    <div id="container">
+        <canvas id="sourceCanvas" width="512" height="512"></canvas>
+        <canvas id="targetCanvas" width="512" height="512"></canvas>
+    </div>
+
+    <script>
+        const sourceCanvas = document.getElementById("sourceCanvas");
+        const targetCanvas = document.getElementById("targetCanvas");
+        const ctx1 = sourceCanvas.getContext("2d");
+        const ctx2 = targetCanvas.getContext("2d");
+
+        let sourceImg, targetImg;
+        let startX, startY, isDrawing = false;
+        let boxes = [];
+
+        // ===== 上传图像 =====
+        document.getElementById("sourceUploader").onchange = e => {
+            const file = e.target.files[0];
+            const reader = new FileReader();
+            reader.onload = () => {
+                const img = new Image();
+                img.onload = () => {
+                    ctx1.clearRect(0, 0, sourceCanvas.width, sourceCanvas.height);
+                    ctx1.drawImage(img, 0, 0, sourceCanvas.width, sourceCanvas.height);
+                    sourceImg = reader.result;
+                };
+                img.src = reader.result;
+            };
+            reader.readAsDataURL(file);
+        };
+
+        document.getElementById("targetUploader").onchange = e => {
+            const file = e.target.files[0];
+            const reader = new FileReader();
+            reader.onload = () => {
+                const img = new Image();
+                img.onload = () => {
+                    ctx2.clearRect(0, 0, targetCanvas.width, targetCanvas.height);
+                    ctx2.drawImage(img, 0, 0, targetCanvas.width, targetCanvas.height);
+                    targetImg = reader.result;
+                };
+                img.src = reader.result;
+            };
+            reader.readAsDataURL(file);
+        };
+
+        // ===== 鼠标画框 =====
+        sourceCanvas.onmousedown = e => {
+            isDrawing = true;
+            const rect = sourceCanvas.getBoundingClientRect();
+            startX = e.clientX - rect.left;
+            startY = e.clientY - rect.top;
+        };
+
+        sourceCanvas.onmouseup = e => {
+            if (!isDrawing) return;
+            isDrawing = false;
+            const rect = sourceCanvas.getBoundingClientRect();
+            const endX = e.clientX - rect.left;
+            const endY = e.clientY - rect.top;
+
+            ctx1.strokeStyle = "red";
+            ctx1.lineWidth = 2;
+            ctx1.strokeRect(startX, startY, endX - startX, endY - startY);
+
+            const x1 = Math.min(startX, endX) / sourceCanvas.width;
+            const y1 = Math.min(startY, endY) / sourceCanvas.height;
+            const x2 = Math.max(startX, endX) / sourceCanvas.width;
+            const y2 = Math.max(startY, endY) / sourceCanvas.height;
+            boxes.push([x1, y1, x2, y2]);
+        };
+
+        // ===== 匹配请求 =====
+        document.getElementById("matchBtn").onclick = () => {
+            if (!sourceImg || !targetImg || boxes.length === 0) {
+                alert("请上传图像并画框");
+                return;
+            }
+
+            fetch("/match", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    source: sourceImg,
+                    target: targetImg,
+                    boxes: boxes
+                })
+            })
+            .then(r => r.json())
+            .then(data => {
+                document.getElementById("info").innerText = `匹配完成！分数: ${data.score.toFixed(4)}`;
+            });
+        };
+    </script>
+</body>
+</html>
